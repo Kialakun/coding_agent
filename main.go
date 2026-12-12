@@ -43,7 +43,7 @@ func main() {
 	}
 
 	// 2. Build the ADK LoopAgent workflow
-	codingWorkflow, err := buildCodingWorkflow(m)
+	codingWorkflow, err := buildCodingWorkflow(ctx, m)
 	if err != nil {
 		log.Fatalf("Failed to build coding workflow: %v", err)
 	}
@@ -103,7 +103,7 @@ func main() {
 
 		// Run the agent loop synchronously per save so logs stay readable
 		runMu.Lock()
-		processFileChange(ctx, r, sessionSvc, event.Path, fileContent)
+		processFileChange(ctx, r, sessionSvc, event.Path)
 		runMu.Unlock()
 	}
 

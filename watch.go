@@ -20,20 +20,31 @@ func processFileChange(
 	r *runner.Runner,
 	sessionSvc session.Service,
 	filePath string,
-	fileContent string,
 ) {
+	initialContent, err := os.ReadFile(filePath)
+	if err != nil {
+		log.Printf("Unable to reread %s before processing: %v", filePath, err)
+		return
+	}
+	fileContent := string(initialContent)
+	directives := extractActionableComments(fileContent)
+	if len(directives) == 0 {
+		return
+	}
+	requirements := "Apply these actionable comment instructions, then remove or rewrite the marker so this file does not retrigger:\n" + strings.Join(directives, "\n")
+
 	// Use a fresh session per file save so old iterations don't pollute new edits
 	sessionID := fmt.Sprintf("edit-%d", time.Now().UnixNano())
 	userID := "local-dev"
 
-	_, err := sessionSvc.Create(ctx, &session.CreateRequest{
+	_, err = sessionSvc.Create(ctx, &session.CreateRequest{
 		AppName:   "monorepo-coding-agent",
 		UserID:    userID,
 		SessionID: sessionID,
 		State: map[string]any{
 			"file_path":    filePath,
 			"current_code": fileContent,
-			"requirements": "Inspect the comments (e.g. // TODO, // FIX, // GENERATE, <!-- ... -->) and existing code in the file. Generate, fix, or debug the implementation accordingly.",
+			"requirements": requirements,
 		},
 	})
 	if err != nil {
@@ -42,39 +53,17 @@ func processFileChange(
 	}
 
 	prompt := genai.NewContentFromText(
-		fmt.Sprintf("File `%s` was just saved. Fulfill any instructions or fixes indicated by the comments in the code.", filePath),
+		fmt.Sprintf("Apply the following instructions from comments in `%s`:\n%s", filePath, strings.Join(directives, "\n")),
 		genai.RoleUser,
 	)
 
-	// Create (or overwrite) the output file before streaming starts
-	f, err := os.Create(filePath + ".ai")
-	if err != nil {
-		log.Fatalf("failed to create output file: %v", err)
-	}
-	defer f.Close()
-
 	// Stream events from the LoopAgent
-	for ev, err := range r.Run(ctx, userID, sessionID, prompt, agent.RunConfig{}) {
+	for _, err := range r.Run(ctx, userID, sessionID, prompt, agent.RunConfig{}) {
 		if err != nil {
 			log.Printf("[Agent Error] %v\n", err)
 			break
 		}
-		if ev == nil {
-			continue
-		}
-
-		// Write progress from each sub-agent to the file
-		if ev.Content != nil {
-			for _, part := range ev.Content.Parts {
-				if part.Text != "" {
-					if _, err := fmt.Fprintf(f, "\n--- [%s] ---\n%s\n", ev.Author, part.Text); err != nil {
-						log.Printf("[File Write Error] %v\n", err)
-					}
-				}
-			}
-		}
 	}
-
 }
 
 func isRelevantSourceFile(path string) bool {
