@@ -30,13 +30,15 @@ and asks an LLM to update the file directly. Developers review the result with
    SHA-256 to avoid overwriting concurrent edits, and applied atomically.
    Watched source files cannot be written while an actionable directive
    remains in a comment.
-7. The quality checker runs the repository's `checks.sh` script. Failures are returned
-   to the refiner as feedback; the workflow can iterate up to five times.
+7. The quality checker runs each Bash script under `checks/`, in sorted order.
+   It stops at the first failure and returns stdout, stderr, and the exit status
+   to the refiner. After fixing a failure, the workflow starts the checks again
+   from the first script, with at most five review attempts.
 8. Agent output is not saved to a sidecar file. Review source changes with
    `git diff`.
 
-The quality checker runs the repository-owned `checks.sh` script with Bash.
-This script is trusted repository code and can run commands with the same
+The quality checker runs repository-owned scripts under `checks/` with Bash.
+These scripts are trusted repository code and can run commands with the same
 permissions as the Coding Agent process.
 
 ## Repository Layout
@@ -48,12 +50,12 @@ permissions as the Coding Agent process.
 | `actionable.go` | Recognizes and extracts actionable comments. |
 | `agent.go` | Builds the refiner, quality checker, and bounded review loop. |
 | `tools.go` | Workspace-scoped `read_file` and `write_file` tools, including atomic and hash-checked writes. |
-| `checks.go` | Runs the repository's `checks.sh` with a timeout and bounded output. |
+| `checks.go` | Runs scripts under `checks/` sequentially with a timeout and bounded output. |
 | `readme.go` | Loads README context at startup and provides a hash-guarded README update tool. |
-| `checks_test.go` | Check-script execution, output, timeout, and failure tests. |
+| `checks_test.go` | Check-script discovery, execution order, output, timeout, and failure tests. |
 | `tools_test.go`, `actionable_test.go` | Workspace file-safety and directive-recognition tests. |
 | `skills/` | ADK skills. Add one skill per subfolder containing `SKILL.md`. |
-| `checks.sh` | User-editable Bash script run by the quality checker after edits. |
+| `checks/` | User-editable Bash scripts run by the quality checker after edits. |
 | `go.mod`, `go.sum` | Go module and dependency definitions. |
 
 ## Setup
@@ -71,9 +73,10 @@ permissions as the Coding Agent process.
 
 ## Configure Checks
 
-Add the commands you want to run to `checks.sh`. The script is executed by Bash
-from the repository root, and the same script can run checks for a monorepo or
-combine them with shell logic. For example:
+Add one or more `.sh` scripts under `checks/`. Scripts are discovered
+recursively and run one at a time in lexicographic path order, with the
+repository root as the working directory. For example, put monorepo checks in
+`checks/frontend.sh`:
 
 ```bash
 #!/usr/bin/env bash
@@ -83,13 +86,16 @@ pnpm --filter app check
 pnpm --filter app test
 ```
 
-The runner allows up to ten minutes, captures combined stdout and stderr, and
-returns the exit status and up to 32 KiB of output to the quality checker. The
-checker sends failures back to the refiner as feedback. Bash must be available
-on `PATH`. If `checks.sh` is missing, checks are reported as not configured.
-The script has the same operating-system permissions as the agent, so only
-include commands you trust. Changes to the script are picked up when it runs;
-restart the program only if you change the agent itself.
+The runner stops at the first failure and returns the script's stdout, stderr,
+and exit status to the quality checker. The refiner receives failure details
+and can fix the issue; the next review attempt starts again from the first
+script. The workflow allows at most five review attempts. Each check run has a
+ten-minute timeout and the combined output is capped at 32 KiB. Bash must be
+available on `PATH`. If `checks/` is missing or contains no Bash scripts,
+checks are reported as not configured. Scripts have the same operating-system
+permissions as the agent, so only include commands you trust. Changes to
+scripts are picked up when they run; restart the program only if you change the
+agent itself.
 
 ## Add a Skill
 
@@ -112,7 +118,7 @@ from this folder and lets the model list and load relevant instructions.
 
 - Keep changes focused and follow existing Go and ADK patterns.
 - Add or update tests for behavior changes.
-- Keep `checks.sh` focused on repository validation and review its changes.
+- Keep scripts under `checks/` focused on repository validation and review their changes.
 - Update this README when the workflow, tools, configuration, file layout,
   setup, or contributor-facing behavior changes materially. Do not update it
   for routine implementation details that do not change how contributors use

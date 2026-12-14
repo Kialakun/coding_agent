@@ -18,6 +18,8 @@ import (
 	"google.golang.org/genai"
 )
 
+const maximumReviewAttempts = 5
+
 func buildCodingWorkflow(ctx context.Context, m model.LLM) (agent.Agent, error) {
 	workspaceRoot, err := os.Getwd()
 	if err != nil {
@@ -105,7 +107,7 @@ Checklist:
 - Is Go code idiomatic and free of unhandled errors?
 - If the task materially changes workflow, tools, configuration, layout, setup, or contributor guidance, use read_file to inspect the current README.md and verify it was updated accurately. If it was not, fail the review and explain what documentation is missing.
 
-Call run_checks after reviewing the updated code. It runs the repository's checks.sh script and returns its exit status and output. Set status to "pass" only when the script succeeds and the review succeeds. If it fails, set status to "fail" and include the relevant output in feedback so CodeRefiner can fix it on the next iteration. If checks.sh is missing or Bash is unavailable, state that clearly and do not claim command checks passed.`,
+Call run_checks after reviewing the updated code. It runs every .sh script under checks/ in sorted order, one at a time, and returns combined stdout/stderr and the exit status. It stops at the first failed script. Set status to "pass" only when all scripts succeed and the review succeeds. If a script fails, set status to "fail" and include its path and returned output in feedback so CodeRefiner can fix it on the next iteration. Note if the tool reports truncated output. Checks restart from the first script after each fix. The workflow allows at most five review attempts; if checks still fail, do not claim they passed. If checks/ has no scripts or Bash is unavailable, state that clearly and do not claim command checks passed.`,
 		OutputKey: "quality_review",
 		Tools:     []tool.Tool{runChecksTool, readTool},
 		OutputSchema: &genai.Schema{
@@ -161,7 +163,7 @@ Call run_checks after reviewing the updated code. It runs the repository's check
 	}
 
 	return loopagent.New(loopagent.Config{
-		MaxIterations: 5,
+		MaxIterations: maximumReviewAttempts,
 		AgentConfig: agent.Config{
 			Name: "MonorepoCodingLoop",
 			SubAgents: []agent.Agent{
