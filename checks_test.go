@@ -10,9 +10,13 @@ import (
 	"time"
 )
 
-func writeCheckScript(t *testing.T, root, contents string) {
+func writeCheckScript(t *testing.T, root, name, contents string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(root, checkScriptName), []byte(contents), 0644); err != nil {
+	path := filepath.Join(root, checksDirectoryName, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -24,43 +28,57 @@ func requireBash(t *testing.T) {
 	}
 }
 
-func TestRunRepositoryChecksCapturesOutputAndSuccess(t *testing.T) {
+func TestRunRepositoryChecksRunsScriptsInOrderAndCapturesOutput(t *testing.T) {
 	requireBash(t)
 	root := t.TempDir()
-	writeCheckScript(t, root, "#!/usr/bin/env bash\necho stdout-check\necho stderr-check >&2\n")
+	writeCheckScript(t, root, "01-first.sh", "#!/usr/bin/env bash\necho first-check\n")
+	writeCheckScript(t, root, filepath.Join("nested", "02-second.sh"), "#!/usr/bin/env bash\necho stdout-check\necho stderr-check >&2\n")
 
 	result := runRepositoryChecks(context.Background(), root)
 	if result.Status != "passed" || !result.Passed || result.ExitCode != 0 {
 		t.Fatalf("result = %+v, want passed", result)
 	}
-	if !strings.Contains(result.Output, "stdout-check") || !strings.Contains(result.Output, "stderr-check") {
+	if !strings.Contains(result.Output, "first-check") || !strings.Contains(result.Output, "stdout-check") || !strings.Contains(result.Output, "stderr-check") {
 		t.Fatalf("captured output = %q", result.Output)
 	}
-	if result.Command != "bash checks.sh" {
-		t.Fatalf("command = %q, want bash checks.sh", result.Command)
+	firstScript := strings.Index(result.Output, "checks/01-first.sh")
+	secondScript := strings.Index(result.Output, "checks/nested/02-second.sh")
+	if firstScript < 0 || secondScript < 0 || firstScript >= secondScript {
+		t.Fatalf("scripts did not run in sorted order: %q", result.Output)
+	}
+	if result.Command != "bash checks/*.sh" {
+		t.Fatalf("command = %q, want bash checks/*.sh", result.Command)
 	}
 }
 
-func TestRunRepositoryChecksReportsFailureAndOutput(t *testing.T) {
+func TestRunRepositoryChecksStopsAtFirstFailureAndReturnsOutput(t *testing.T) {
 	requireBash(t)
 	root := t.TempDir()
-	writeCheckScript(t, root, "#!/usr/bin/env bash\necho failing-check\nexit 7\n")
+	writeCheckScript(t, root, "01-pass.sh", "echo passing-check\n")
+	writeCheckScript(t, root, "02-fail.sh", "echo failing-check >&2\nexit 7\n")
+	writeCheckScript(t, root, "03-not-run.sh", "echo unexpected-later-check\n")
 
 	result := runRepositoryChecks(context.Background(), root)
 	if result.Status != "failed" || result.Passed || result.ExitCode != 7 {
 		t.Fatalf("result = %+v, want failure with exit code 7", result)
 	}
-	if !strings.Contains(result.Output, "failing-check") {
+	if result.Command != "bash checks/02-fail.sh" {
+		t.Fatalf("command = %q, want failing script", result.Command)
+	}
+	if !strings.Contains(result.Output, "passing-check") || !strings.Contains(result.Output, "failing-check") {
 		t.Fatalf("captured output = %q", result.Output)
+	}
+	if strings.Contains(result.Output, "unexpected-later-check") {
+		t.Fatalf("later scripts ran after a failure: %q", result.Output)
 	}
 }
 
-func TestRunRepositoryChecksReportsMissingScript(t *testing.T) {
+func TestRunRepositoryChecksReportsMissingScripts(t *testing.T) {
 	result := runRepositoryChecks(context.Background(), t.TempDir())
 	if result.Status != "not_configured" {
 		t.Fatalf("status = %q, want not_configured", result.Status)
 	}
-	if result.Error == "" {
+	if !strings.Contains(result.Error, "checks/") {
 		t.Fatal("missing script result must explain why checks did not run")
 	}
 }
@@ -68,8 +86,12 @@ func TestRunRepositoryChecksReportsMissingScript(t *testing.T) {
 func TestRunRepositoryChecksRejectsScriptSymlinkOutsideWorkspace(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-	writeCheckScript(t, outside, "echo should-not-run\n")
-	if err := os.Symlink(filepath.Join(outside, checkScriptName), filepath.Join(root, checkScriptName)); err != nil {
+	writeCheckScript(t, outside, "escape.sh", "echo should-not-run\n")
+	checksPath := filepath.Join(root, checksDirectoryName)
+	if err := os.MkdirAll(checksPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, checksDirectoryName, "escape.sh"), filepath.Join(checksPath, "escape.sh")); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
 
@@ -77,15 +99,15 @@ func TestRunRepositoryChecksRejectsScriptSymlinkOutsideWorkspace(t *testing.T) {
 	if result.Status != "failed" {
 		t.Fatalf("status = %q, want failed", result.Status)
 	}
-	if !strings.Contains(result.Error, "outside the workspace") {
-		t.Fatalf("error = %q, want workspace path rejection", result.Error)
+	if !strings.Contains(result.Error, "symlink") {
+		t.Fatalf("error = %q, want symlink rejection", result.Error)
 	}
 }
 
 func TestRunRepositoryChecksHonorsTimeout(t *testing.T) {
 	requireBash(t)
 	root := t.TempDir()
-	writeCheckScript(t, root, "#!/usr/bin/env bash\nsleep 2\n")
+	writeCheckScript(t, root, "timeout.sh", "#!/usr/bin/env bash\nsleep 2\n")
 
 	result := runRepositoryChecksWithTimeout(context.Background(), root, 30*time.Millisecond)
 	if result.Status != "failed" || !strings.Contains(result.Error, "timed out") {
