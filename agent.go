@@ -28,6 +28,18 @@ func buildCodingWorkflow(ctx context.Context, m model.LLM) (agent.Agent, error) 
 	if err != nil {
 		return nil, err
 	}
+	repositoryReadme, err := loadRepositoryReadme(workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	updateReadmeTool, err := buildUpdateReadmeTool(workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	runChecksTool, err := buildRunChecksTool(workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
 
 	skillsRoot := filepath.Join(workspaceRoot, "skills")
 	if err := os.MkdirAll(skillsRoot, 0755); err != nil {
@@ -61,10 +73,14 @@ Strict Stack & Architecture Rules:
 4. Frontend (Svelte 5 & shadcn-svelte): Use Svelte 5 runes ($state, $derived, $effect, $props) exclusively. Import shadcn-svelte components from the shared UI workspace package rather than duplicating them.
 5. Backend (Go): Write idiomatic Go with explicit error handling.
 6. Before editing, call read_file for the target. Then call write_file with the exact sha256 returned by read_file and the complete updated content. If the file changed or the write is rejected, reread it and reconcile rather than overwriting.
-7. Output the complete updated file content cleanly after writing it so the quality checker can review the result.`,
+7. When a change materially changes the workflow, tools, configuration, file layout, setup, or contributor guidance, read README.md and update it using update_readme with the exact hash from read_file. Keep the README descriptive and accurate; do not update it for routine internal implementation changes.
+8. Output the complete updated file content cleanly after writing it so the quality checker can review the result.
+
+Repository guide loaded from README.md at startup:
+` + repositoryReadme,
 		OutputKey: "current_code",
 		Model:     m,
-		Tools:     []tool.Tool{readTool, writeTool},
+		Tools:     []tool.Tool{readTool, writeTool, updateReadmeTool},
 		Toolsets:  []tool.Toolset{skillToolset},
 	})
 	if err != nil {
@@ -78,15 +94,20 @@ Strict Stack & Architecture Rules:
 Updated Code:
 {current_code}
 
+Repository guide loaded from README.md at startup:
+` + repositoryReadme + `
+
 Checklist:
 - Were all inline comment instructions (TODO, FIX, DEBUG, GENERATE) addressed?
 - Does the updated source avoid actionable markers at the start of comments? Rewrite any remaining prose in sentence case.
 - Are pnpm workspace conventions ('workspace:*', 'apps/' vs 'packages/') respected?
 - Does Svelte code strictly use Svelte 5 runes ($state, $derived, $props) without Svelte 4 syntax?
 - Is Go code idiomatic and free of unhandled errors?
+- If the task materially changes workflow, tools, configuration, layout, setup, or contributor guidance, use read_file to inspect the current README.md and verify it was updated accurately. If it was not, fail the review and explain what documentation is missing.
 
-Set status to "pass" ONLY if all checks succeed. Otherwise set status to "fail" and explain exact fixes in feedback.`,
+Call run_checks after reviewing the updated code. It runs the repository's checks.sh script and returns its exit status and output. Set status to "pass" only when the script succeeds and the review succeeds. If it fails, set status to "fail" and include the relevant output in feedback so CodeRefiner can fix it on the next iteration. If checks.sh is missing or Bash is unavailable, state that clearly and do not claim command checks passed.`,
 		OutputKey: "quality_review",
+		Tools:     []tool.Tool{runChecksTool, readTool},
 		OutputSchema: &genai.Schema{
 			Type: genai.TypeObject,
 			Properties: map[string]*genai.Schema{
